@@ -7,6 +7,7 @@ package cms
 import (
 	"bytes"
 	"errors"
+	"fmt"
 )
 
 type asn1Object interface {
@@ -60,9 +61,16 @@ func ber2der(ber []byte) ([]byte, error) {
 	//fmt.Printf("--> ber2der: Transcoding %d bytes\n", len(ber))
 	out := new(bytes.Buffer)
 
-	obj, _, err := readObject(ber, 0)
+	obj, end, err := readObject(ber, 0)
 	if err != nil {
 		return nil, err
+	}
+	// readObject reports where the outer object ends. Anything after it is not
+	// part of the CMS structure; accepting it would make the input malleable,
+	// and Parse's own trailing-data check cannot see it because it only gets
+	// the re-encoded DER.
+	if end != len(ber) {
+		return nil, fmt.Errorf("ber2der: %d bytes of trailing data after BER object", len(ber)-end)
 	}
 	if err := obj.EncodeTo(out); err != nil {
 		return nil, err

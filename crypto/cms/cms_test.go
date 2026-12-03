@@ -102,3 +102,39 @@ func TestDecodeCiphertextForRecipient_Concurrent(t *testing.T) {
 		t.Errorf("concurrent decrypt: %v", err)
 	}
 }
+
+// TestDecryptEnvelopedKey_RejectsTrailingData guards against ber2der accepting
+// bytes after the outer BER object. readObject reports where the object ends,
+// but ber2der used to discard that offset, so the "cms: trailing data" check in
+// Parse only ever saw the re-encoded DER and could not fire: a genuine envelope
+// with arbitrary bytes appended still decrypted.
+func TestDecryptEnvelopedKey_RejectsTrailingData(t *testing.T) {
+	block, _ := pem.Decode([]byte(testPrivateKey))
+	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+	require.NoError(t, err)
+
+	ciphertext, err := base64.StdEncoding.DecodeString(testCiphertextString)
+	require.NoError(t, err)
+
+	for _, trailer := range [][]byte{{0x00}, {0x00, 0x00}, []byte("TRAILINGGARBAGE")} {
+		withTrailer := append(bytes.Clone(ciphertext), trailer...)
+		_, err := DecryptEnvelopedKey(key, withTrailer)
+		require.ErrorContains(t, err, "trailing data", "trailer %x", trailer)
+	}
+}
+
+func TestBer2der_RejectsTrailingData(t *testing.T) {
+	cases := map[string][]byte{
+		"definite length":   {0x30, 0x03, 0x02, 0x01, 0x05, 0xff},
+		"indefinite length": {0x30, 0x80, 0x02, 0x01, 0x05, 0x00, 0x00, 0xff},
+	}
+	for name, ber := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := ber2der(ber)
+			require.ErrorContains(t, err, "trailing data")
+
+			_, err = ber2der(ber[:len(ber)-1])
+			require.NoError(t, err, "the same object without the trailer must still parse")
+		})
+	}
+}
